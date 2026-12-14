@@ -54,7 +54,7 @@ public class ChatDebounceSagaTests
         };
         var newMessage = new MessageReceived("msg-2", "34666555444", "World", "tenant-1", "bot-1", DateTimeOffset.UtcNow);
 
-        var result = await saga.StartsOrHandles(newMessage, HeldLease().Object, _logger, CancellationToken.None);
+        var result = await saga.StartsOrHandles(newMessage, HeldLease(saga.CombinedText).Object, _logger, CancellationToken.None);
 
         saga.CombinedText.Should().Be("Hello\nWorld");
         saga.StartedAt.Should().Be(started);
@@ -75,7 +75,7 @@ public class ChatDebounceSagaTests
         };
         var newMessage = new MessageReceived("msg-2", "34666555444", "Too much text", "tenant-1", "bot-1", DateTimeOffset.UtcNow);
 
-        var result = await saga.StartsOrHandles(newMessage, HeldLease().Object, _logger, CancellationToken.None);
+        var result = await saga.StartsOrHandles(newMessage, HeldLease(saga.CombinedText).Object, _logger, CancellationToken.None);
 
         saga.CombinedText.Should().Be(massiveText);
         result.OfType<ChatWindowExpired>().Should().BeEmpty();
@@ -94,10 +94,10 @@ public class ChatDebounceSagaTests
         };
         var again = new MessageReceived("msg-2", "34666555444", "Still here", "tenant-1", "bot-1", DateTimeOffset.UtcNow);
 
-        var first = await saga.StartsOrHandles(again, HeldLease().Object, _logger, CancellationToken.None);
+        var first = await saga.StartsOrHandles(again, HeldLease(saga.CombinedText).Object, _logger, CancellationToken.None);
         var second = await saga.StartsOrHandles(
             again with { MessageId = "msg-3", Text = "And again" },
-            HeldLease().Object,
+            HeldLease(saga.CombinedText).Object,
             _logger,
             CancellationToken.None);
 
@@ -216,6 +216,34 @@ public class ChatDebounceSagaTests
     }
 
     [Fact]
+    public async Task GivenTheWindowRowIsGone_WhenTextArrives_ThenItOpensANewWindow()
+    {
+        var started = DateTimeOffset.UtcNow.AddMinutes(-1);
+        var saga = new ChatDebounceSaga
+        {
+            Id = ChatSagaIds.For("tenant-1", "34666555444"),
+            PhoneNumber = "34666555444",
+            TenantId = "tenant-1",
+            BotPhoneNumberId = "bot-1",
+            CombinedText = "Hello",
+            StartedAt = started
+        };
+
+        var result = await saga.StartsOrHandles(
+            new MessageReceived("msg-2", "34666555444", "World", "tenant-1", "bot-1", DateTimeOffset.UtcNow),
+            HeldLease().Object,
+            _logger,
+            CancellationToken.None);
+
+        saga.CombinedText.Should().Be("World");
+        saga.TenantId.Should().Be("tenant-1");
+        saga.StartedAt.Should().NotBe(started);
+        saga.StartedAt.Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromSeconds(5));
+        result.OfType<ChatWindowExpired>().Should().ContainSingle()
+            .Which.WindowStartedAtTicks.Should().Be(saga.StartedAt.UtcTicks);
+    }
+
+    [Fact]
     public async Task GivenANewerWindow_WhenAnOlderExpiryArrives_ThenTheSagaStaysOpen()
     {
         var saga = OpenSaga();
@@ -261,7 +289,7 @@ public class ChatDebounceSagaTests
         Version = 4
     };
 
-    private static Mock<IDocumentSession> HeldLease()
+    private static Mock<IDocumentSession> HeldLease(string? committedText = null)
     {
         var session = new Mock<IDocumentSession>();
         session.Setup(s => s.LoadAsync<ChatDebounceMarker>(ChatDebounceMarker.RecoveryId, It.IsAny<CancellationToken>()))
@@ -270,6 +298,14 @@ public class ChatDebounceSagaTests
                 Id = ChatDebounceMarker.RecoveryId,
                 NotBefore = DateTimeOffset.UtcNow.AddHours(1)
             });
+        var sql = new Mock<IAdvancedSql>();
+        var rows = committedText == null ? new List<string>() : new List<string> { committedText };
+        sql.Setup(s => s.QueryAsync<string>(
+                It.Is<string>(query => query.Contains("for update", StringComparison.Ordinal)),
+                It.IsAny<CancellationToken>(),
+                It.IsAny<object[]>()))
+            .ReturnsAsync(rows);
+        session.Setup(s => s.AdvancedSql).Returns(sql.Object);
         return session;
     }
 

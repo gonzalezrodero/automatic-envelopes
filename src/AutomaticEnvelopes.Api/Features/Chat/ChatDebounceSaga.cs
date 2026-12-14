@@ -14,6 +14,11 @@ public class ChatDebounceSaga : Saga, IRevisioned
 {
     public static readonly TimeSpan StuckAfter = TimeSpan.FromMinutes(10);
 
+    // Wait until the window close finishes. Reading without the lock sees the old
+    // text, and the later save would put that closed window back.
+    private const string LockTextSql =
+        "select data->>'CombinedText' from public.mt_doc_chatdebouncesaga where id = ? for update";
+
     [Identity]
     public string Id { get; set; } = string.Empty;
 
@@ -33,6 +38,18 @@ public class ChatDebounceSaga : Saga, IRevisioned
     {
         Id = message.SagaId;
         PhoneNumber = message.PhoneNumber;
+
+        var committed = await session.AdvancedSql.QueryAsync<string>(LockTextSql, ct, Id);
+        if (committed.Count == 0)
+        {
+            CombinedText = string.Empty;
+            TenantId = string.Empty;
+            StartedAt = default;
+        }
+        else
+        {
+            CombinedText = committed[0] ?? string.Empty;
+        }
 
         var messages = new OutgoingMessages();
         var maskedPhone = LogMask.Phone(message.PhoneNumber);

@@ -189,6 +189,44 @@ public class ChatDebounceSagaIntegrationTests(IntegrationAppFixture fixture)
     }
 
     [Fact]
+    public async Task GivenTheSendFails_WhenTextArrivesDuringTheReply_ThenTheTailStartsANewWindow()
+    {
+        var (tenantId, botPhoneId, phone, sagaId) = await OpenWindowAsync("Hello");
+        var startedAt = await StartedAtAsync(sagaId);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.BeforeConverse = async ct =>
+        {
+            started.TrySetResult();
+            await release.Task.WaitAsync(ct);
+        };
+        FailNextSendTo(phone);
+
+        try
+        {
+            var expiry = Invoke(new ChatWindowExpired(sagaId, startedAt));
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+            var append = Invoke(
+                new MessageReceived("late", phone, "World", tenantId, botPhoneId, DateTimeOffset.UtcNow));
+            await Task.Delay(300, TestContext.Current.CancellationToken);
+            release.TrySetResult();
+            await Task.WhenAll(expiry, append);
+
+            var saga = await LoadSagaAsync(sagaId);
+            saga.Should().NotBeNull();
+            saga!.CombinedText.Should().Be("World");
+            saga.StartedAt.UtcTicks.Should().NotBe(startedAt);
+            (await ReplyCountAsync(tenantId, phone)).Should().Be(1);
+        }
+        finally
+        {
+            release.TrySetResult();
+            fixture.BeforeConverse = null;
+            RestoreWhatsApp();
+        }
+    }
+
+    [Fact]
     public async Task GivenAMessageSavedDuringExpiry_WhenTheWindowCloses_ThenThatMessageIsNotLost()
     {
         var (tenantId, botPhoneId, phone, sagaId) = await OpenWindowAsync("Hello");

@@ -119,6 +119,7 @@ public static class ChatWindowExpiredHandler
             {
                 // A pending delete commits with this session. A raw delete with nothing
                 // else pending is rolled back, and the tracked saga is saved again.
+                // A text that waited on the row lock sees the row gone and opens a new window.
                 session.Delete(saga);
                 return;
             }
