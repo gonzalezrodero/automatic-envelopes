@@ -244,6 +244,34 @@ public class ChatDebounceSagaTests
     }
 
     [Fact]
+    public async Task GivenASecondTextFindsTheNewWindowRow_WhenItAppends_ThenTheNewStartTimeStays()
+    {
+        var oldStart = new DateTimeOffset(2026, 12, 14, 18, 0, 0, TimeSpan.Zero);
+        var newStart = new DateTimeOffset(2026, 12, 14, 18, 1, 0, TimeSpan.Zero);
+        var saga = new ChatDebounceSaga
+        {
+            Id = ChatSagaIds.For("tenant-1", "34666555444"),
+            PhoneNumber = "34666555444",
+            TenantId = "tenant-1",
+            BotPhoneNumberId = "bot-1",
+            CombinedText = "Hello",
+            StartedAt = oldStart,
+            Version = 8
+        };
+
+        var result = await saga.StartsOrHandles(
+            new MessageReceived("msg-3", "34666555444", "Again", "tenant-1", "bot-1", DateTimeOffset.UtcNow),
+            HeldLease("World", newStart).Object,
+            _logger,
+            CancellationToken.None);
+
+        saga.CombinedText.Should().Be("World\nAgain");
+        saga.StartedAt.Should().Be(newStart);
+        saga.StartedAt.Should().NotBe(oldStart);
+        result.OfType<ChatWindowExpired>().Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task GivenANewerWindow_WhenAnOlderExpiryArrives_ThenTheSagaStaysOpen()
     {
         var saga = OpenSaga();
@@ -289,7 +317,7 @@ public class ChatDebounceSagaTests
         Version = 4
     };
 
-    private static Mock<IDocumentSession> HeldLease(string? committedText = null)
+    private static Mock<IDocumentSession> HeldLease(string? committedText = null, DateTimeOffset? committedStartedAt = null)
     {
         var session = new Mock<IDocumentSession>();
         session.Setup(s => s.LoadAsync<ChatDebounceMarker>(ChatDebounceMarker.RecoveryId, It.IsAny<CancellationToken>()))
@@ -301,10 +329,18 @@ public class ChatDebounceSagaTests
         var sql = new Mock<IAdvancedSql>();
         var rows = committedText == null ? new List<string>() : new List<string> { committedText };
         sql.Setup(s => s.QueryAsync<string>(
-                It.Is<string>(query => query.Contains("for update", StringComparison.Ordinal)),
+                It.Is<string>(query => query.Contains("CombinedText", StringComparison.Ordinal)),
                 It.IsAny<CancellationToken>(),
                 It.IsAny<object[]>()))
             .ReturnsAsync(rows);
+        var startedRows = committedStartedAt is { } started
+            ? new List<string> { started.ToString("O") }
+            : new List<string>();
+        sql.Setup(s => s.QueryAsync<string>(
+                It.Is<string>(query => query.Contains("StartedAt", StringComparison.Ordinal)),
+                It.IsAny<CancellationToken>(),
+                It.IsAny<object[]>()))
+            .ReturnsAsync(startedRows);
         session.Setup(s => s.AdvancedSql).Returns(sql.Object);
         return session;
     }

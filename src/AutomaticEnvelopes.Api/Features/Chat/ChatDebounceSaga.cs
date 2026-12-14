@@ -1,4 +1,5 @@
-﻿using AutomaticEnvelopes.Api.Common;
+﻿using System.Globalization;
+using AutomaticEnvelopes.Api.Common;
 using AutomaticEnvelopes.Api.Core.Events;
 using JasperFx;
 using Marten;
@@ -18,6 +19,9 @@ public class ChatDebounceSaga : Saga, IRevisioned
     // text, and the later save would put that closed window back.
     private const string LockTextSql =
         "select data->>'CombinedText' from public.mt_doc_chatdebouncesaga where id = ? for update";
+
+    private const string ReadStartedSql =
+        "select data->>'StartedAt' from public.mt_doc_chatdebouncesaga where id = ?";
 
     [Identity]
     public string Id { get; set; } = string.Empty;
@@ -49,6 +53,18 @@ public class ChatDebounceSaga : Saga, IRevisioned
         else
         {
             CombinedText = committed[0] ?? string.Empty;
+            // The loaded copy can be an older window. A text that already inserted
+            // this row has a later start, and a lower revision, so the save would
+            // put the old start time back unless we take the locked row's value.
+            var startedAt = await session.AdvancedSql.QueryAsync<string>(ReadStartedSql, ct, Id);
+            if (DateTimeOffset.TryParse(
+                    startedAt.FirstOrDefault(),
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.RoundtripKind,
+                    out var started))
+            {
+                StartedAt = started;
+            }
         }
 
         var messages = new OutgoingMessages();
