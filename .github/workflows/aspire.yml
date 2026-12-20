@@ -59,7 +59,7 @@ jobs:
 
       - name: Install admin dependencies
         working-directory: automatic-letters-web/admin
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Install Aspire CLI
         run: |
