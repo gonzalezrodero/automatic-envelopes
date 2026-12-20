@@ -1,0 +1,80 @@
+name: "CI/CD: Aspire smoke test"
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  aspire-smoke:
+    name: Aspire smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Require DOCS_READ_TOKEN
+        env:
+          DOCS_READ_TOKEN: ${{ secrets.DOCS_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DOCS_READ_TOKEN" ]; then
+            echo "::error::Repository secret DOCS_READ_TOKEN is missing or empty. It must have contents read on gonzalezrodero/automatic-letters-docs."
+            exit 1
+          fi
+
+      - name: Checkout automatic-envelopes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: automatic-envelopes
+
+      - name: Checkout automatic-letters-web
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: gonzalezrodero/automatic-letters-web
+          ref: main
+          path: automatic-letters-web
+
+      - name: Checkout automatic-letters-docs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: gonzalezrodero/automatic-letters-docs
+          ref: main
+          path: automatic-letters-docs
+          token: ${{ secrets.DOCS_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: automatic-letters-docs/aspire/global.json
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Install admin dependencies
+        working-directory: automatic-letters-web/admin
+        run: npm ci --ignore-scripts
+
+      - name: Install Aspire CLI
+        run: |
+          set -euo pipefail
+          dotnet tool install --global Aspire.Cli --version 17.0.0
+          echo "${HOME}/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Pre-generate JasperFx static code
+        working-directory: automatic-envelopes
+        run: dotnet run --project src/AutomaticEnvelopes.Api/AutomaticEnvelopes.Api.csproj -- codegen write
+
+      - name: Build Aspire solution
+        working-directory: automatic-letters-docs/aspire
+        run: dotnet build AutomaticLetters.Aspire.slnx
+
+      - name: Run AppHost smoke test
+        working-directory: automatic-letters-docs/aspire
+        run: dotnet test AppHost.Tests/AutomaticLetters.AppHost.Tests.csproj
